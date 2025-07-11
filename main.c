@@ -644,32 +644,18 @@ int main(void)
 /* Search Zphase Machine Zero Point*/
 //Test_SearchZphaseMachineZeroPoint();
 /* Data Show*/
-				Test.TargetSpeed=3;
-Test_DataShow();
+//Test_DataShow();
 
-			if(Test.TargetSpeed<5)
+			if(Test.TargetSpeed<500)
 			{
-			PidTest.Id.Kp=0.0682;
-			PidTest.Id.ki=0.0979;
-			PidTest.Id.output_up=4;
-			PidTest.Id.output_down=-4;
-			PidTest.Id.integrate_up=10;
-			PidTest.Id.integrate_down=-10;
-			
-			PidTest.Iq.Kp=0.182;
-			PidTest.Iq.ki=0.0979;
-			PidTest.Iq.output_up=5;
-			PidTest.Iq.output_down=-5;
-			PidTest.Iq.integrate_up=10;
-			PidTest.Iq.integrate_down=-10;
-			
-			PidTest.Speed.Kp=0.014;
-			PidTest.Speed.ki=0.007;
+
+			PidTest.Speed.Kp=0.15;
+			PidTest.Speed.ki=0.07;
 			PidTest.Speed.output_up=5;
 			PidTest.Speed.output_down=-5;
-			PidTest.Speed.integrate_up=60;
-			PidTest.Speed.integrate_down=-60;
-			TIM10->ARR=8000;
+			PidTest.Speed.integrate_up=30;
+			PidTest.Speed.integrate_down=-30;
+			TIM10->ARR=4000;
 			}
 			else 
 			{
@@ -703,8 +689,7 @@ Test_DataShow();
 				Fcount1=0;
 				Fcount2+=5;
 				if(Fcount2>360) Fcount2=0;
-				Test.TargetSpeed=10+6*arm_sin_f32((float)Fcount2*3.1415926f/180.0f);
-				Test.TargetSpeed=3;
+				Test.TargetSpeed=4+3.5*arm_sin_f32((float)Fcount2*3.1415926f/180.0f);
 //				switch(Fcount2)
 //				{
 //					case 1 : Test.TargetSpeed=5;
@@ -795,7 +780,7 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 			static float Theta1=0,cl=0;
     //if((((TIM1->CR1)>>4)&0x1)==0)
     {
-			if(Test.SpeedCount>10)
+			if(Test.SpeedCount>20)
 			{
 				Test.SpeedCount=0;
 				Theta1=Theta1+1;
@@ -804,9 +789,16 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 					Theta1=0;
 					cl=-cl;
 				}
-				
+								static TwoPhaseComponents A2,A3;
 				//cl=arm_sin_f32((Theta1/360.0f)*6.28);
 				PidCalculate(&PidTest.Speed,Motor1.Speed,Test.TargetSpeed);
+				A2.Component1=0;
+				A2.Component2=PidTest.Speed.output;
+        AlphaBeta=Calculate_InversePark(A2,Theta);
+        Calculate_SVPWM(AlphaBeta,&Tim1_Ccr);
+        TIM1->CCR3=(int)(Tim1_Ccr.CCR3*2100*2);
+        TIM1->CCR2=(int)(Tim1_Ccr.CCR2*2100*2);
+        TIM1->CCR1=(int)(Tim1_Ccr.CCR1*2100*2);
 			}
 			else 
 			{
@@ -957,19 +949,19 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef* hadc)
 				Calculate_Clark(Current_Filter,&A1);
 				Calculate_Park(A1,Theta,&A2);
 			  A3=A2;
-			  PidCalculate(&PidTest.Id,A2.Component1,Dq.Component1);
-				PidCalculate(&PidTest.Iq,A2.Component2,PidTest.Speed.output);
-			  A2.Component1=PidTest.Id.output-A2.Component2*0.0062f*Motor1.Speed*6.28f;
-				A2.Component2=PidTest.Iq.output+Motor1.Speed*(0.0062f*A2.Component1+0.0059f)*6.28f;
+//			  PidCalculate(&PidTest.Id,A2.Component1,Dq.Component1);
+//				PidCalculate(&PidTest.Iq,A2.Component2,PidTest.Speed.output);
+//			  A2.Component1=PidTest.Id.output-A2.Component2*0.0062f*Motor1.Speed*6.28f;
+//				A2.Component2=PidTest.Iq.output+Motor1.Speed*(0.0062f*A2.Component1+0.0059f)*6.28f;
 //			  A2.Component1=PidTest.Id.output;
 //				A2.Component2=PidTest.Iq.output;
-//				A2.Component1=0.8;
-//				A2.Component2=2.5;
-        AlphaBeta=Calculate_InversePark(A2,Theta);
-        Calculate_SVPWM(AlphaBeta,&Tim1_Ccr);
-        TIM1->CCR3=(int)(Tim1_Ccr.CCR3*2100*2);
-        TIM1->CCR2=(int)(Tim1_Ccr.CCR2*2100*2);
-        TIM1->CCR1=(int)(Tim1_Ccr.CCR1*2100*2);
+//				A2.Component1=0;
+//				A2.Component2=PidTest.Speed.output;
+//        AlphaBeta=Calculate_InversePark(A2,Theta);
+//        Calculate_SVPWM(AlphaBeta,&Tim1_Ccr);
+//        TIM1->CCR3=(int)(Tim1_Ccr.CCR3*2100*2);
+//        TIM1->CCR2=(int)(Tim1_Ccr.CCR2*2100*2);
+//        TIM1->CCR1=(int)(Tim1_Ccr.CCR1*2100*2);
 				//Test.FilterOutput=UVW.Component1*0.239+Test.FilterOutput*0.741;
 			if(Test.Flag==0)
 			{
