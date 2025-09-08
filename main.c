@@ -28,6 +28,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+/* For No Position Sensor Foc*/
 #include "stdint.h"
 #include "stdarg.h"
 #include "stdio.h"
@@ -53,6 +54,7 @@ typedef struct
 	uint16_t TimCountLast1;
 	int32_t TimDrillCurrent;
 	int32_t TimDrillLast1;
+	void (*Stop)(void);
 }
 MotorParamter;
 typedef struct 
@@ -69,6 +71,37 @@ typedef struct
     float output_up;
     float output_down;
 }PidParameter,*PidParameterPoint;
+typedef struct 
+{
+    float x1, x2;
+    float y1, y2;
+} SecondOrderIIRFilter;
+typedef struct
+{
+	float A[2];
+	float B[3];
+}IIR_2OrderCoeffs;
+typedef struct 
+{
+    float x[2];
+    float y[2];
+} IIR_2OrderParam;
+typedef struct
+{
+	float A[3];
+	float B[4];
+}IIR_3OrderCoeffs;
+typedef struct 
+{
+    float x[3];
+    float y[3];
+} IIR_3OrderParam;
+#define FIR_FILTER_TAPS 60
+typedef struct 
+{
+    float history[FIR_FILTER_TAPS]; 
+    int last_index;                 
+} FirFilterData;
 float PidCalculate(PidParameterPoint  PidParam,float CurrentValue,float TargetValue)
 {
     PidParam->err_last=PidParam->err;
@@ -84,7 +117,6 @@ float PidCalculate(PidParameterPoint  PidParam,float CurrentValue,float TargetVa
     else if(PidParam->output < PidParam->output_down){PidParam->output = PidParam->output_down;}
     return PidParam->output;
 }
-
 void PidParameterSetToZero(PidParameterPoint p)
 {
     p->Kp=0;
@@ -99,22 +131,15 @@ void PidParameterSetToZero(PidParameterPoint p)
     p->output_up=0;
     p->output_down=0;
 }
-typedef struct 
-{
-    float x1, x2;
-    float y1, y2;
-} SecondOrderIIRFilter;
 #define b0 (0.00554286f)
 #define b1 (0.01108573f)
 #define b2 (0.00554286f)
 #define a1 (-1.77863197f)
 #define a2 (0.80080343f)  
-float FilterSecond_update(SecondOrderIIRFilter *filter, float new_input) {
-    // 应用二阶IIR差分方程: y[n] = b0*x[n] + b1*x[n-1] + b2*x[n-2] - a1*y[n-1] - a2*y[n-2]
+float FilterSecond_update(SecondOrderIIRFilter *filter, float new_input)
+{
     float output = (b0 * new_input) + (b1 * filter->x1) + (b2 * filter->x2)
                    - (a1 * filter->y1) - (a2 * filter->y2);
-
-    // 更新状态变量，为下一次计算做准备
     filter->x2 = filter->x1;
     filter->x1 = new_input;
 
@@ -122,25 +147,18 @@ float FilterSecond_update(SecondOrderIIRFilter *filter, float new_input) {
     filter->y1 = output;
     return output;
 }
-//#define ia1 -2.3740947f
-//#define ia2  1.9293556f
-//#define ia3 -0.5320753f
-
-//#define ib0 0.00289819f
-//#define ib1 0.00869458f
-//#define ib2 0.00869458f
-//#define ib3 0.00289819f
-
-typedef struct
+float IIR_2Order_Update(IIR_2OrderParam * Data,IIR_2OrderCoeffs Coeffs,float NewData)
 {
-	float A[3];
-	float B[4];
-}IIR_3OrderCoeffs;
-typedef struct 
-{
-    float x[3];
-    float y[3];
-} IIR_3OrderParam;
+	float output;
+	output= Coeffs.B[0]*NewData + Coeffs.B[1]*Data->x[0] + Coeffs.B[2]*Data->x[1] -
+					(Coeffs.A[0]*Data->y[0]+Coeffs.A[1]*Data->y[1]);
+
+	Data->x[1]=Data->x[0];
+	Data->x[0]=NewData;
+	Data->y[1]=Data->y[0];
+	Data->y[0]=output;
+	return output;
+}
 float IIR_3Order_Update(IIR_3OrderParam * Data,IIR_3OrderCoeffs Coeffs,float NewData)
 {
 	float output;
@@ -155,8 +173,8 @@ float IIR_3Order_Update(IIR_3OrderParam * Data,IIR_3OrderCoeffs Coeffs,float New
 	Data->y[0]=output;
 	return output;
 }
-#define FIR_FILTER_TAPS 60
-const float fir_coeffs[FIR_FILTER_TAPS] = {
+const float fir_coeffs[FIR_FILTER_TAPS] =  \
+{
     -0.00026737f, -0.00074814f, -0.00104875f, -0.00100595f, -0.00046825f,
     0.00057821f,  0.00187551f,  0.00286443f,  0.00284632f,  0.00132546f,
     -0.00160330f, -0.00503876f, -0.00742391f, -0.00711417f, -0.00320138f,
@@ -170,11 +188,7 @@ const float fir_coeffs[FIR_FILTER_TAPS] = {
     0.00132546f,  0.00284632f,  0.00286443f,  0.00187551f,  0.00057821f,
     -0.00046825f, -0.00100595f, -0.00104875f, -0.00074814f, -0.00026737f
 };
-typedef struct 
-{
-    float history[FIR_FILTER_TAPS]; // 存储过去的输入样本
-    int last_index;                 // 指向最旧样本的索引，用于实现循环缓冲区
-} FirFilterData;
+
 void FirFilter_init(FirFilterData* filter) 
 {
     memset(filter->history, 0, sizeof(filter->history));
@@ -221,8 +235,8 @@ float FirFilter_Update(FirFilterData* filter, float new_input)
 TaskCount TaskN={0};
 Count   HallCount={0};
 float Theta=0;
-static uint16_t c1,c2;
-static uint16_t U,V,W;
+//static uint16_t c1,c2;
+//static uint16_t U,V,W;
 int32_t Tim5EncodeUpDownFlowCount;
 uint32_t Vrefint=0;
 TwoPhaseComponents  AlphaBeta,Dq;
@@ -234,11 +248,59 @@ struct
     float V;
     float W;
 } I_Current;
-#define SampleNumber  1000
+#define SampleNumber  600
+struct U_offset
+{
+	IIR_2OrderCoeffs iirCoeffs;
+	IIR_2OrderParam iirParam;
+	float iir_output;
+	PidParameter Offset_pid;
+	float Err1;
+	float Bef;
+	float Volt_ref;
+	float PidOut;
+	float Add;
+	float integral;
+};
+struct IirFilter2Order
+{
+	IIR_2OrderCoeffs iirCoeffs;
+	IIR_2OrderParam iirParam;
+};
+struct IirFilter3Order
+{
+	IIR_3OrderCoeffs iirCoeffs;
+	IIR_3OrderParam iirParam;
+};
+struct Smo
+{
+	float IAlphaObs;
+	float IBetaObs;
+	float EefAlpha;
+	float EefBeta;
+	float IAlphaObserve[SampleNumber];
+	float IBetaObsever[SampleNumber];
+	float BefAlphaObserve[SampleNumber];
+	float BefBetaObserve[SampleNumber];
+	float ThetaObserve[SampleNumber];
+//	struct IirFilter3Order BefAlphaFilter;
+//	struct IirFilter3Order BefBetaFilter;
+//	struct IirFilter3Order SpeedFilter;
+	struct IirFilter2Order BefAlphaFilter;
+	struct IirFilter2Order BefBetaFilter;
+	struct IirFilter3Order SpeedFilter;
+//	IIR_3OrderCoeffs iirCoeffs;
+//	IIR_3OrderParam iirParam;
+};
 struct
 {
 	float Theta;
+	float R;
+	float L;
+	float Flux;
 	uint16_t SpeedCount;
+	uint16_t T1[SampleNumber];
+	uint16_t C1[SampleNumber];
 	uint16_t OnePhaseVolt1[SampleNumber];
 	uint16_t OnePhaseVolt2[SampleNumber];
 	uint16_t OnePhaseVolt3[SampleNumber];
@@ -250,10 +312,12 @@ struct
 	float CurrentFilter3[SampleNumber];
 	float ThetaBuffer[SampleNumber];
 	float Alpha[SampleNumber];
+	float Beta[SampleNumber];
 	float Id[SampleNumber];
 	float Iq[SampleNumber];
 	float PidIq[SampleNumber];
 	float PidId[SampleNumber];
+	float Offset1[SampleNumber];
 	float TargetSpeed;
 	uint32_t count;
 	uint16_t Flag;
@@ -277,10 +341,12 @@ struct
 	IIR_3OrderCoeffs IIRCoeffs_Sample10000_CutOff500;
 	IIR_3OrderCoeffs IIRCoeffs_Sample500_CutOff100;
 	float SpeedOutput;
+	struct U_offset OnePhaseCurrentOffset;
+	struct Smo	SmoObs;
 }Test;
 struct
 {
- PidParameter Id;
+  PidParameter Id;
 	PidParameter Iq;
 	PidParameter  Speed;
 }
@@ -321,9 +387,18 @@ int uart2_send( const char *pcFormat,...);
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
 void BlcdPhaseChange(uint16_t uwStep);
-void Test_DataShow();
-void Test_FOCTime();
-void Test_SearchZphaseMachineZeroPoint();
+void Test_DataShow(void);
+void Test_FOCTime(void);
+void Test_SearchZphaseMachineZeroPoint(void);
+void Motor1Stop(void)
+{
+		HAL_TIM_PWM_Stop(&htim1,TIM_CHANNEL_1);
+		HAL_TIMEx_PWMN_Stop(&htim1,TIM_CHANNEL_1);
+		HAL_TIM_PWM_Stop(&htim1,TIM_CHANNEL_2);
+		HAL_TIMEx_PWMN_Stop(&htim1,TIM_CHANNEL_2);
+		HAL_TIM_PWM_Stop(&htim1,TIM_CHANNEL_3);
+		HAL_TIMEx_PWMN_Stop(&htim1,TIM_CHANNEL_3);
+}
 int fputc(int charx,FILE *f)
 {
 	ITM_SendChar(charx);
@@ -383,8 +458,8 @@ int main(void)
 	PidTest.Iq.ki=0.0979;
 	PidTest.Iq.output_up=5;
 	PidTest.Iq.output_down=-5;
-	PidTest.Iq.integrate_up=10;
-	PidTest.Iq.integrate_down=-10;
+	PidTest.Iq.integrate_up=100;
+	PidTest.Iq.integrate_down=-100;
 	
 	PidParameterSetToZero(&PidTest.Speed);
 	PidTest.Speed.Kp=0.14;
@@ -394,8 +469,13 @@ int main(void)
 	PidTest.Speed.integrate_up=60;
 	PidTest.Speed.integrate_down=-60;
 	
-	Test.count=0;
-	Test.Flag=0;
+	Test.OnePhaseCurrentOffset.Offset_pid.Kp=0.0062;
+	Test.OnePhaseCurrentOffset.Offset_pid.ki=0.000089;
+	Test.OnePhaseCurrentOffset.Offset_pid.output_up=10;
+	Test.OnePhaseCurrentOffset.Offset_pid.output_down=-10;
+	Test.OnePhaseCurrentOffset.Offset_pid.integrate_down=-100000;
+	Test.OnePhaseCurrentOffset.Offset_pid.integrate_up=100000;
+
 	
 	Test.FilterOutput1=0;
 	Test.FilterOutput2=0;
@@ -421,6 +501,8 @@ int main(void)
 	memset(&Test.IIR2,0,sizeof(IIR_3OrderParam));
   memset(&Test.IIR3,0,sizeof(IIR_3OrderParam));
 	memset(&Test.SpeedFilterParam,0,sizeof(IIR_3OrderParam));
+	memset(&Test.OnePhaseCurrentOffset.iirParam,0,sizeof(IIR_2OrderParam));
+	memset(&Test.SmoObs.BefAlphaFilter.iirCoeffs,0,sizeof(IIR_3OrderParam));
 	/* Filter Parameter*/
 //#define ia1 -2.3740947f
 //#define ia2  1.9293556f
@@ -445,7 +527,50 @@ int main(void)
 	Test.IIRCoeffs_Sample500_CutOff100.B[1] = 0.0542;
 	Test.IIRCoeffs_Sample500_CutOff100.B[2] = 0.0542;
 	Test.IIRCoeffs_Sample500_CutOff100.B[3] = 0.018;
+	
+	Test.OnePhaseCurrentOffset.iirCoeffs.B[0]=0.000000098652210744415034391138633398932f; 
+	Test.OnePhaseCurrentOffset.iirCoeffs.B[1]=0.000000197304421488830068782277266797864f;
+	Test.OnePhaseCurrentOffset.iirCoeffs.B[2]= 0.000000098652210744415034391138633398932f;
 
+  Test.OnePhaseCurrentOffset.iirCoeffs.A[0]=-1.999111423470795401158284221310168504715f;
+	Test.OnePhaseCurrentOffset.iirCoeffs.A[1]= 0.999111818079638447365198317129397764802f;
+	
+//	Test.SmoObs.BefAlphaFilter.iirCoeffs.B[0]=0.000219606211225362163560678729901098905f;
+//	Test.SmoObs.BefAlphaFilter.iirCoeffs.B[1]=0.000658818633676086463576981877565685863f;	
+//	Test.SmoObs.BefAlphaFilter.iirCoeffs.B[2]=0.000658818633676086463576981877565685863f; 
+//	Test.SmoObs.BefAlphaFilter.iirCoeffs.B[3]=0.000219606211225362163560678729901098905f; 
+//	
+//	Test.SmoObs.BefAlphaFilter.iirCoeffs.A[0]=-2.748835809214675851563924879883415997028f;
+//	Test.SmoObs.BefAlphaFilter.iirCoeffs.A[1]=   2.528231219142559105250711581902578473091f;
+//	Test.SmoObs.BefAlphaFilter.iirCoeffs.A[2]=-0.777638560238080422948314662789925932884f;
+//	Test.SmoObs.BefBetaFilter=Test.SmoObs.BefAlphaFilter;
+	Test.SmoObs.BefAlphaFilter.iirCoeffs.B[0]=0.013359200027856505191281577538120473037f;
+	Test.SmoObs.BefAlphaFilter.iirCoeffs.B[1]=0.026718400055713010382563155076240946073f;	
+	Test.SmoObs.BefAlphaFilter.iirCoeffs.B[2]=0.013359200027856505191281577538120473037f; 
+	
+	Test.SmoObs.BefAlphaFilter.iirCoeffs.A[0]=-1.647459981076976776037668059871066361666f;
+	Test.SmoObs.BefAlphaFilter.iirCoeffs.A[1]=0.700896781188402595574871156713925302029f;
+	Test.SmoObs.BefBetaFilter=Test.SmoObs.BefAlphaFilter;
+	
+	Test.SmoObs.SpeedFilter.iirCoeffs.B[0]=0.000000244962276374603909619810182887734f;
+	Test.SmoObs.SpeedFilter.iirCoeffs.B[1]=0.000000734886829123811781798989752056972f;	
+	Test.SmoObs.SpeedFilter.iirCoeffs.B[2]=0.000000734886829123811781798989752056972f; 
+	Test.SmoObs.SpeedFilter.iirCoeffs.B[3]=0.000000244962276374603909619810182887734f; 
+	
+	Test.SmoObs.SpeedFilter.iirCoeffs.A[0]=-2.974867424113647906835922185564413666725f;
+	Test.SmoObs.SpeedFilter.iirCoeffs.A[1]= 2.950049679327467977429932943778112530708f;
+	Test.SmoObs.SpeedFilter.iirCoeffs.A[2]=-0.975180295515609030232440090912859886885f;
+
+/*parameter init*/
+	Test.count=0;
+	Test.Flag=0;
+	Test.R=0.89f;
+	Test.L=0.00062f;
+	Test.Flux=0.00838f;
+	//Test.Flux=0.00838f*0.892664f;
+//
+/*fnc point init*/
+Motor1.Stop=Motor1Stop;
       __HAL_UART_ENABLE(&huart2);
 /* For Hall Sensor */
     __HAL_TIM_ENABLE(&htim4);
@@ -477,29 +602,29 @@ int main(void)
     2*HAL_GPIO_ReadPin(GPIOD,GPIO_PIN_13)+HAL_GPIO_ReadPin(GPIOD,GPIO_PIN_14);
     uart2_send("hall:%d\n",HallCount.HallState);
 /* Get the Rotor sector */
-    uint16_t count=0;
-    char order[10]={4,6,2,3,1,5};
-    switch(HallCount.HallState)
-    {
-        case 4:count=0; break;
-        case 6:count=1; break;
-        case 2:count=2; break;
-        case 3:count=3; break;
-        case 1:count=4; break;
-        case 5:count=5; break;
-        default: break;
-    }
-    switch(HallCount.HallState)
-    {
-        
-        case 5:count=1; break;
-        case 4:count=2; break;
-        case 6:count=3; break;
-        case 2:count=4; break;
-        case 3:count=5; break;
-        case 1:count=6; break;
-        default: break;
-    }
+//    uint16_t count=0;
+//    char order[10]={4,6,2,3,1,5};
+//    switch(HallCount.HallState)
+//    {
+//        case 4:count=0; break;
+//        case 6:count=1; break;
+//        case 2:count=2; break;
+//        case 3:count=3; break;
+//        case 1:count=4; break;
+//        case 5:count=5; break;
+//        default: break;
+//    }
+//    switch(HallCount.HallState)
+//    {
+//        
+//        case 5:count=1; break;
+//        case 4:count=2; break;
+//        case 6:count=3; break;
+//        case 2:count=4; break;
+//        case 3:count=5; break;
+//        case 1:count=6; break;
+//        default: break;
+//    }
 /* Park */
     Dq.Component1=0;
     Dq.Component2=0;
@@ -537,12 +662,12 @@ int main(void)
 		__HAL_ADC_DISABLE_IT(&hadc1,ADC_IT_JEOC);
 		Test.count=0;
 		Test.Flag=0;
-		Volt_Offset.U=C1/1000;
-		Volt_Offset.V=C2/1000;
-		Volt_Offset.W=C3/1000;
+		Volt_Offset.U=C1/SampleNumber;
+		Volt_Offset.V=C2/SampleNumber;
+		Volt_Offset.W=C3/SampleNumber;
 		uart2_send("%d,%d,%d\n",Volt_Offset.U,Volt_Offset.V,Volt_Offset.W);
 	
-    /* 确保6路PWM都被开启*/
+    /* 纭繚6璺疨WM閮借寮?鍚?*/
     HAL_TIM_PWM_Start(&htim1,TIM_CHANNEL_1);
     HAL_TIMEx_PWMN_Start(&htim1,TIM_CHANNEL_1);
     HAL_TIM_PWM_Start(&htim1,TIM_CHANNEL_2);
@@ -584,7 +709,6 @@ int main(void)
     Dq.Component1=0;
     Dq.Component2=1.5;
     Theta =0;
-    TIM1->PSC=2-1;
 //		     TIM5->CNT=0;
 
 		HAL_Delay(100);
@@ -644,11 +768,11 @@ int main(void)
 /* Search Zphase Machine Zero Point*/
 //Test_SearchZphaseMachineZeroPoint();
 /* Data Show*/
-//Test_DataShow();
+
+Test_DataShow();
 
 			if(Test.TargetSpeed<500)
 			{
-
 			PidTest.Speed.Kp=0.15;
 			PidTest.Speed.ki=0.07;
 			PidTest.Speed.output_up=5;
@@ -684,24 +808,28 @@ int main(void)
 			}
 			static int32_t Fcount1=0;
 			static int32_t Fcount2=0;
-			if(Fcount1>=1)
+			if(Fcount1>=500)
 			{
 				Fcount1=0;
-				Fcount2+=5;
+				Fcount2++;
+//				Fcount2+=5;
 				if(Fcount2>360) Fcount2=0;
-				Test.TargetSpeed=4+3.5*arm_sin_f32((float)Fcount2*3.1415926f/180.0f);
-//				switch(Fcount2)
-//				{
-//					case 1 : Test.TargetSpeed=5;
-//						break;
-//					case 2 : Test.TargetSpeed=7;
-//						break;
-//					case 3 : Test.TargetSpeed=9;
-//						break;
-//					case 4 : Test.TargetSpeed=11;
-//						break;
-//					default: Fcount2=0;break;
-//				}
+				Test.TargetSpeed=5+4*arm_sin_f32((float)Fcount2*3.1415926f/180.0f);
+				Test.TargetSpeed=Test.TargetSpeed;
+				//Test.TargetSpeed=1;
+				switch(Fcount2)
+				{
+					case 1 : Test.TargetSpeed=1;
+						break;
+					case 2 : Test.TargetSpeed=3;
+						break;
+					case 3 : Test.TargetSpeed=5;
+						break;
+					case 4 : Test.TargetSpeed=7;
+						break;
+					default: Fcount2=0;break;
+				}
+				Test.TargetSpeed=10;
 			}
       if(TaskN.uart_TaskFlag!=0)
       {
@@ -789,16 +917,17 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 					Theta1=0;
 					cl=-cl;
 				}
-								static TwoPhaseComponents A2,A3;
+				static TwoPhaseComponents A2,A3;
 				//cl=arm_sin_f32((Theta1/360.0f)*6.28);
+				Test.TargetSpeed=10;
 				PidCalculate(&PidTest.Speed,Motor1.Speed,Test.TargetSpeed);
-				A2.Component1=0;
-				A2.Component2=PidTest.Speed.output;
-        AlphaBeta=Calculate_InversePark(A2,Theta);
-        Calculate_SVPWM(AlphaBeta,&Tim1_Ccr);
-        TIM1->CCR3=(int)(Tim1_Ccr.CCR3*2100*2);
-        TIM1->CCR2=(int)(Tim1_Ccr.CCR2*2100*2);
-        TIM1->CCR1=(int)(Tim1_Ccr.CCR1*2100*2);
+//				A2.Component1=0;
+//				A2.Component2=PidTest.Speed.output;
+//        AlphaBeta=Calculate_InversePark(A2,Theta);
+//        Calculate_SVPWM(AlphaBeta,&Tim1_Ccr);
+//        TIM1->CCR3=(int)(Tim1_Ccr.CCR3*2100*2);
+//        TIM1->CCR2=(int)(Tim1_Ccr.CCR2*2100*2);
+//        TIM1->CCR1=(int)(Tim1_Ccr.CCR1*2100*2);
 			}
 			else 
 			{
@@ -806,7 +935,8 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
 
 			}
 			
-			 
+			 			Test.Tim1++;
+
 #if User_TimAndAdcItCountFlag!=0
 			Test.Tim1++;
 #endif
@@ -858,39 +988,39 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
     }
     else if(htim->Instance==TIM10)
     {
-			static int32_t last_encoder_count = 0; // 只在这里需要上一次的值
+			static int32_t last_encoder_count = 0; // 鍙湪杩欓噷闇?瑕佷笂涓?娆＄殑鍊?
 			    int32_t current_encoder_count;
 			    int32_t delta_pulses;
 			    current_encoder_count = (int32_t)__HAL_TIM_GET_COUNTER(&htim5);
 
 			    delta_pulses = current_encoder_count - last_encoder_count;
 
-			    // 假设PPR是4000，定时器周期ARR是3999
+			    // 鍋囪PPR鏄?4000锛屽畾鏃跺櫒鍛ㄦ湡ARR鏄?3999
 			    #define ENCODER_PPR 4000
 			    #define ENCODER_PPR_HALF (ENCODER_PPR / 2)
 
 			    if (delta_pulses > ENCODER_PPR_HALF) { 
-			        // 发生了下溢 (例如，从30变到3990，差值约3960 > 2000)
-			        // 实际变化是负方向的
+			        // 鍙戠敓浜嗕笅婧? (渚嬪锛屼粠30鍙樺埌3990锛屽樊鍊肩害3960 > 2000)
+			        // 瀹為檯鍙樺寲鏄礋鏂瑰悜鐨?
 			        delta_pulses -= ENCODER_PPR;
 			    } 
 			    else if (delta_pulses < -ENCODER_PPR_HALF) {
-			        // 发生了上溢 (例如，从3990变到30，差值约-3960 < -2000)
-			        // 实际变化是正方向的
+			        // 鍙戠敓浜嗕笂婧? (渚嬪锛屼粠3990鍙樺埌30锛屽樊鍊肩害-3960 < -2000)
+			        // 瀹為檯鍙樺寲鏄鏂瑰悜鐨?
 			        delta_pulses += ENCODER_PPR;
 			    }
-			    // 如果没有发生溢出，delta_pulses就是正确的、小的变化量
+			    // 濡傛灉娌℃湁鍙戠敓婧㈠嚭锛宒elta_pulses灏辨槸姝ｇ‘鐨勩?佸皬鐨勫彉鍖栭噺
 
-			    // 4. 计算速度
-			    // delta_pulses 就是在TIM10这个固定周期内，电机转过的真实脉冲数
-			    // 我们假设TIM10的频率是 SPEED_CALC_FREQ (Hz)
-			    // 速度 (单位: 转/秒 RPS) = (脉冲数 / 每转脉冲数) / 时间间隔
+			    // 4. 璁＄畻閫熷害
+			    // delta_pulses 灏辨槸鍦═IM10杩欎釜鍥哄畾鍛ㄦ湡鍐咃紝鐢垫満杞繃鐨勭湡瀹炶剦鍐叉暟
+			    // 鎴戜滑鍋囪TIM10鐨勯鐜囨槸 SPEED_CALC_FREQ (Hz)
+			    // 閫熷害 (鍗曚綅: 杞?/绉? RPS) = (鑴夊啿鏁? / 姣忚浆鑴夊啿鏁?) / 鏃堕棿闂撮殧
 			    //                       = (delta_pulses / ENCODER_PPR) / (1.0 / SPEED_CALC_FREQ)
 			    //                       = (delta_pulses * SPEED_CALC_FREQ) / ENCODER_PPR
 			    
 			    float speed_rps = (float)delta_pulses * (1000000/TIM10->ARR) / (float)ENCODER_PPR;
 			    Motor1.Speed= speed_rps;
-			    // 5. 更新last_count，为下一次计算做准备
+			    // 5. 鏇存柊last_count锛屼负涓嬩竴娆¤绠楀仛鍑嗗
 			    last_encoder_count = current_encoder_count;
 					Test.SpeedOutput=IIR_3Order_Update(&Test.SpeedFilterParam,Test.IIRCoeffs_Sample500_CutOff100,speed_rps);
 			    TaskN.uart_TaskFlag = 1;
@@ -916,6 +1046,13 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef* hadc)
 
     if(hadc->Instance==ADC1)
     {
+			if(Test.Flag==0)
+			{
+				Test.T1[Test.count]=TIM11->CNT;
+				Test.C1[Test.count]=TIM11_UpDataCount;
+			}				
+			Test.Adc1=Test.Adc1+1;
+
 			#if User_TimAndAdcItCountFlag!=0
 				Test.Adc1=Test.Adc1+1;
 			#endif
@@ -949,19 +1086,85 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef* hadc)
 				Calculate_Clark(Current_Filter,&A1);
 				Calculate_Park(A1,Theta,&A2);
 			  A3=A2;
-//			  PidCalculate(&PidTest.Id,A2.Component1,Dq.Component1);
-//				PidCalculate(&PidTest.Iq,A2.Component2,PidTest.Speed.output);
+			  PidCalculate(&PidTest.Id,A2.Component1,0);
+				PidCalculate(&PidTest.Iq,A2.Component2,PidTest.Speed.output);
 //			  A2.Component1=PidTest.Id.output-A2.Component2*0.0062f*Motor1.Speed*6.28f;
 //				A2.Component2=PidTest.Iq.output+Motor1.Speed*(0.0062f*A2.Component1+0.0059f)*6.28f;
-//			  A2.Component1=PidTest.Id.output;
-//				A2.Component2=PidTest.Iq.output;
+			  A2.Component1=PidTest.Id.output;
+				A2.Component2=PidTest.Iq.output;
 //				A2.Component1=0;
 //				A2.Component2=PidTest.Speed.output;
-//        AlphaBeta=Calculate_InversePark(A2,Theta);
-//        Calculate_SVPWM(AlphaBeta,&Tim1_Ccr);
-//        TIM1->CCR3=(int)(Tim1_Ccr.CCR3*2100*2);
-//        TIM1->CCR2=(int)(Tim1_Ccr.CCR2*2100*2);
-//        TIM1->CCR1=(int)(Tim1_Ccr.CCR1*2100*2);
+        AlphaBeta=Calculate_InversePark(A2,Theta);
+        Calculate_SVPWM(AlphaBeta,&Tim1_Ccr);
+        TIM1->CCR3=(int)(Tim1_Ccr.CCR3*2100*2);
+        TIM1->CCR2=(int)(Tim1_Ccr.CCR2*2100*2);
+        TIM1->CCR1=(int)(Tim1_Ccr.CCR1*2100*2);
+//				Test.OnePhaseCurrentOffset.iir_output=IIR_2Order_Update(&Test.OnePhaseCurrentOffset.iirParam,Test.OnePhaseCurrentOffset.iirCoeffs,Test.FilterOutput1);
+				//Test.OnePhaseCurrentOffset.Err1=A2.Component2-Test.OnePhaseCurrentOffset.integral/0.00061f;
+			/*for current offset compensate*/
+//				Test.OnePhaseCurrentOffset.PidOut = PidCalculate(&Test.OnePhaseCurrentOffset.Offset_pid,Test.OnePhaseCurrentOffset.integral/0.0061f,A1.Component1);
+//				ThreePhaseComponents V1;
+//				TwoPhaseComponents V2;
+//				V1.Component1=2*Tim1_Ccr.CCR1-1;
+//				V1.Component2=2*Tim1_Ccr.CCR2-1;
+//				V1.Component3=2*Tim1_Ccr.CCR3-1;
+//				Calculate_Clark(V1,&V2);
+//				
+//				Test.OnePhaseCurrentOffset.Volt_ref=24*V2.Component1;
+				Test.OnePhaseCurrentOffset.Bef=(4*0.00593f*Motor1.Speed*arm_cos_f32(Theta*6.28/360.0f));
+//				Test.OnePhaseCurrentOffset.Add=Test.OnePhaseCurrentOffset.Volt_ref-Test.OnePhaseCurrentOffset.Bef+Test.OnePhaseCurrentOffset.PidOut-Test.OnePhaseCurrentOffset.integral/0.0061f*0.8f;
+//				Test.OnePhaseCurrentOffset.integral=Test.OnePhaseCurrentOffset.integral+Test.OnePhaseCurrentOffset.Add*0.0001;
+//				
+/*For Smo Obs*/
+				ThreePhaseComponents V1;
+				TwoPhaseComponents V2;
+				V1.Component1=1-2*Tim1_Ccr.CCR1;
+				V1.Component2=1-2*Tim1_Ccr.CCR2;
+				V1.Component3=1-2*Tim1_Ccr.CCR3;
+				Calculate_Clark(V1,&V2);
+				static float limit =3;
+				static float K_SMO=24.0f;
+				Test.SmoObs.IAlphaObs =Test.SmoObs.IAlphaObs + (V2.Component1*24-Test.R*Test.SmoObs.IAlphaObs-Test.SmoObs.EefAlpha)/Test.L*0.0001f;
+				Test.SmoObs.IBetaObs= Test.SmoObs.IBetaObs  + (V2.Component2*24-Test.R*Test.SmoObs.IBetaObs-Test.SmoObs.EefBeta)/Test.L*0.0001f;
+				if((Test.SmoObs.IAlphaObs-A1.Component1)>limit)
+				{
+					Test.SmoObs.EefAlpha=K_SMO;
+				}
+				else if ((Test.SmoObs.IAlphaObs-A1.Component1)<-limit)
+				{
+					Test.SmoObs.EefAlpha=-K_SMO;
+				}
+				else
+				{
+					 Test.SmoObs.EefAlpha = (K_SMO / limit) *(Test.SmoObs.IAlphaObs-A1.Component1);
+				}
+				if((Test.SmoObs.IBetaObs-A1.Component2)>limit)
+				{
+					Test.SmoObs.EefBeta=K_SMO;
+				}
+				else if ((Test.SmoObs.IBetaObs-A1.Component2)<-limit)
+				{
+					Test.SmoObs.EefBeta=-K_SMO;
+				}
+				else
+				{
+					 Test.SmoObs.EefBeta = (K_SMO / limit) *(Test.SmoObs.IBetaObs-A1.Component2);
+				}
+				static float m1,m2,m3,m4;
+				static float ObserveSpeed=0;
+//				m1=IIR_3Order_Update(&Test.SmoObs.BefBetaFilter.iirParam,Test.SmoObs.BefBetaFilter.iirCoeffs,Test.SmoObs.EefBeta);
+//				m2=IIR_3Order_Update(&Test.SmoObs.BefAlphaFilter.iirParam,Test.SmoObs.BefAlphaFilter.iirCoeffs,Test.SmoObs.EefAlpha);
+//				arm_sqrt_f32(m1*m1+m2*m2,&ObserveSpeed);
+//				ObserveSpeed=ObserveSpeed/Test.Flux/6.28f/4.0f;
+//				m3=IIR_3Order_Update(&Test.SmoObs.SpeedFilter.iirParam,Test.SmoObs.SpeedFilter.iirCoeffs,ObserveSpeed);
+//				m4=-atan2f(m2,m1);
+				m1=IIR_2Order_Update(&Test.SmoObs.BefAlphaFilter.iirParam,Test.SmoObs.BefAlphaFilter.iirCoeffs,Test.SmoObs.EefAlpha);
+				m2=IIR_2Order_Update(&Test.SmoObs.BefBetaFilter.iirParam,Test.SmoObs.BefBetaFilter.iirCoeffs,Test.SmoObs.EefBeta);
+				arm_sqrt_f32(m1*m1+m2*m2,&ObserveSpeed);
+				ObserveSpeed=ObserveSpeed/Test.Flux/6.28f/4.0f;
+				m3=IIR_3Order_Update(&Test.SmoObs.SpeedFilter.iirParam,Test.SmoObs.SpeedFilter.iirCoeffs,ObserveSpeed);
+				m4=atan2(-m1,m2);
+				if(m4<0) m4=m4+6.283f;
 				//Test.FilterOutput=UVW.Component1*0.239+Test.FilterOutput*0.741;
 			if(Test.Flag==0)
 			{
@@ -981,6 +1184,18 @@ void HAL_ADCEx_InjectedConvCpltCallback(ADC_HandleTypeDef* hadc)
 				Test.Iq[Test.count]=A3.Component2;
 				Test.PidId[Test.count]=PidTest.Id.output;
 				Test.PidIq[Test.count]=PidTest.Iq.output;
+				
+				Test.Alpha[Test.count] =A1.Component1;
+				Test.Beta[Test.count]=V2.Component2*24;
+//				Test.Offset1[Test.count]=Test.SmoObs.IAlphaObs;
+//				Test.Offset1[Test.count]=;
+				Test.Offset1[Test.count]=V2.Component1*24;
+				Test.SmoObs.BefBetaObserve[Test.count]=m2;
+				Test.SmoObs.BefAlphaObserve[Test.count]=m1;
+
+				
+				Test.SmoObs.IAlphaObserve[Test.count]=m3;	
+				Test.SmoObs.ThetaObserve[Test.count]=m4;
 			  Test.count=Test.count+1;
 			  if(Test.count>=SampleNumber)
 				{
@@ -1135,6 +1350,7 @@ while(1)
 {			
 	static ThreePhaseComponents I_total;
   static uint32_t Volt_Average[3];
+
 	//uart2_send("%d\n",Test.Flag);
 	if(Test.Flag!=0)
 	{	
@@ -1173,13 +1389,21 @@ while(1)
 			   //uart2_send("%f,%f,%f,%f\n",A1.Component1,A1.Component2,AlphaBeta.Component1,AlphaBeta.Component2);
 			  //uart2_send("%f,%f,%f,%f,%f\n",Test.Current.Component1,Test.Current.Component2,Test.Current.Component3,A2.Component1+4,A2.Component2-4);
 				  //uart2_send("%f,%f,%f,%f\n",Test.Current.Component1,Test.Current.Component2,Test.Current.Component3,Motor1.Speed);
-			  //uart2_send("%f,%f,%f,%f\n",Test.Current.Component1,Test.Current.Component2,Test.Current.Component3,Test.ThetaBuffer[SampleNumber-Test.count]/1000.0-5);
+
+				//	uart2_send("%d,%d\n",Test.T1[SampleNumber-Test.count],Test.C1[SampleNumber-Test.count]);
+			  //uart2_send("%f,%f,%f,%f\n",Test.OnePhaseCurrent1[SampleNumber-Test.count],Test.OnePhaseCurrent2[SampleNumber-Test.count],Test.OnePhaseCurrent3[SampleNumber-Test.count],Test.ThetaBuffer[SampleNumber-Test.count]/1360.0f);
 			  //uart2_send("%f,%f,%f\n",UVW.Component1,UVW.Component2,UVW.Component3);
 		    //uart2_send("%f\n",UVW.Component1+UVW.Component2+UVW.Component3);
 				//uart2_send("%f,%f,%f\n",A2.Component1,A2.Component2,Motor1.Speed);
 				//uart2_send("%f,%f,%f\n",A1.Component1,A1.Component2,Test.ThetaBuffer[SampleNumber-Test.count]/360.0f-5);
 				//uart2_send("%f,%f\n",Test.Id[SampleNumber-Test.count],Test.Iq[SampleNumber-Test.count]);
-			  uart2_send("%f,%f,%f,%f,%f,%f,%f,%f\n",Test.CurrentFilter1[SampleNumber-Test.count],Test.CurrentFilter2[SampleNumber-Test.count],Test.CurrentFilter3[SampleNumber-Test.count],Test.Id[SampleNumber-Test.count],Test.Iq[SampleNumber-Test.count],Test.PidId[SampleNumber-Test.count],Test.PidIq[SampleNumber-Test.count],Motor1.Speed);
+
+				uart2_send("%f,%f,%f,%f,%f,%f,%f,%f\n",				\
+				Test.Alpha[SampleNumber-Test.count],Test.SmoObs.IAlphaObserve[SampleNumber-Test.count],\
+				Test.Offset1[SampleNumber-Test.count],Test.SmoObs.BefAlphaObserve[SampleNumber-Test.count],\
+				Test.SmoObs.BefBetaObserve[SampleNumber-Test.count],Motor1.Speed,\
+				Test.SmoObs.ThetaObserve[SampleNumber-Test.count],Test.ThetaBuffer[SampleNumber-Test.count]/360.f*6.28f);
+			 // uart2_send("%f,%f,%f,%f,%f,%f,%f,%f,%f\n",Test.CurrentFilter1[SampleNumber-Test.count],Test.CurrentFilter2[SampleNumber-Test.count],Test.CurrentFilter3[SampleNumber-Test.count],Test.Id[SampleNumber-Test.count],Test.Iq[SampleNumber-Test.count],Test.PidId[SampleNumber-Test.count],Test.PidIq[SampleNumber-Test.count],Motor1.Speed,PidTest.Speed.output);
 //				I_total.Component1+=Test.Current.Component1;
 //				I_total.Component2+=Test.Current.Component2;
 //				I_total.Component3+=Test.Current.Component3;
@@ -1187,7 +1411,7 @@ while(1)
 				//uart2_send("%f,%f,%f\n",Test.CurrentFilter1[SampleNumber-Test.count],Test.CurrentFilter2[SampleNumber-Test.count],Test.CurrentFilter3[SampleNumber-Test.count]);
 		  //uart2_send("%f,%f,%f,%f,%f,%f,%f\n",Test.CurrentFilter1[SampleNumber-Test.count],Test.CurrentFilter2[SampleNumber-Test.count],Test.CurrentFilter3[SampleNumber-Test.count],Test.OnePhaseCurrent1[SampleNumber-Test.count]-4,Test.OnePhaseCurrent2[SampleNumber-Test.count]-4,Test.OnePhaseCurrent3[SampleNumber-Test.count]-4,Motor1.Speed);
 		 //uart2_send("%f,%f,%f,%f,%f,%f,%f,%f\n",Test.CurrentFilter1[SampleNumber-Test.count],Test.CurrentFilter2[SampleNumber-Test.count],Test.CurrentFilter3[SampleNumber-Test.count],Motor1.Speed,Test.SpeedOutput,PidTest.Id.output,PidTest.Iq.output,PidTest.Speed.output);
-
+			//uart2_send("%f,%f,%f\n",Test.Beta[SampleNumber-Test.count],Test.Offset1[SampleNumber-Test.count],Motor1.Speed);
 		}
 		else 
 		{
@@ -1265,7 +1489,7 @@ void Test_SearchZphaseMachineZeroPoint()
 __HAL_TIM_DISABLE_IT(&htim1,TIM_IT_UPDATE);
 	while(1)
 	{
-		static TwoPhaseComponents TestDq,TestAlpahBeta;
+//		static TwoPhaseComponents TestDq,TestAlpahBeta;
 		static CCRN TestCCR;
 //		TestDq.Component1=0.4;
 //		TestDq.Component2=0;
@@ -1276,7 +1500,7 @@ __HAL_TIM_DISABLE_IT(&htim1,TIM_IT_UPDATE);
 //		Calculate_SVPWM(TestAlpahBeta,&TestCCR); 
 
 		static unsigned int period=4200+100;
-    static const int ARR =2000;
+    static  int ARR =2000;
     HAL_TIM_PWM_Stop(&htim1,TIM_CHANNEL_1);
     HAL_TIMEx_PWMN_Stop(&htim1,TIM_CHANNEL_1);
     HAL_TIM_PWM_Stop(&htim1,TIM_CHANNEL_2);
